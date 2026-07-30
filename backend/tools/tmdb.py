@@ -8,7 +8,6 @@ HEADERS = {
     "accept": "application/json",
 }
 
-
 def search_movie(title: str) -> list[dict]:
     """Search TMDB for movies matching a title string."""
     resp = httpx.get(
@@ -25,3 +24,16 @@ def get_movie_details(tmdb_id: int) -> dict:
     resp = httpx.get(f"{TMDB_BASE}/movie/{tmdb_id}", headers=HEADERS)
     resp.raise_for_status()
     return resp.json()
+
+
+_genre_cache: dict[str, int] | None = None
+
+def get_genre_map() -> dict[str, int]:
+    """Fetch TMDB's movie genre list once and cache it as {name: id}."""
+    global _genre_cache
+    if _genre_cache is None:
+        resp = httpx.get(f"{TMDB_BASE}/genre/movie/list", headers=HEADERS)
+        resp.raise_for_status()
+        _genre_cache = {g["name"]: g["id"] for g in resp.json()["genres"]}
+
+    return _genre_cache
