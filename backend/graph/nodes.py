@@ -69,3 +69,31 @@ def parse_constraints_node(state: MovieNightState) -> dict:
     }
 
     return {"constraints": constraints, "search_attempts": 0}
+
+
+from backend.tools import tmdb, watchmode
+
+
+def search_tmdb_node(state: MovieNightState) -> dict:
+    """Tool-call node: query TMDB using the constraints already extracted."""
+    c = state["constraints"]
+    candidates = tmdb.discover_movies(
+        genre_ids=c["genre_ids"],
+        max_runtime=c["max_runtime"],
+        min_rating=c["min_rating"],
+    )
+    return {"candidates": candidates[:10]}
+
+
+def check_availability_node(state: MovieNightState) -> dict:
+    """Tool-call node: resolve each candidate's Watchmode id and check regional sources."""
+    available = []
+    for movie in state["candidates"]:
+        watchmode_id = watchmode.tmdb_to_watchmode_id(movie["id"])
+        if watchmode_id is None:
+            continue
+        sources = watchmode.get_streaming_sources(watchmode_id)
+        if not sources:
+            continue
+        available.append({**movie, "sources": sources})
+    return {"available": available}

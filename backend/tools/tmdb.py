@@ -37,3 +37,25 @@ def get_genre_map() -> dict[str, int]:
         _genre_cache = {g["name"]: g["id"] for g in resp.json()["genres"]}
 
     return _genre_cache
+
+
+def discover_movies(
+    genre_ids: list[int],
+    max_runtime: int | None,
+    min_rating: float | None,
+    page: int = 1,
+) -> list[dict]:
+    """Discover movies matching structured filters via TMDB's /discover/movie."""
+    params = {"sort_by": "popularity.desc", "page": page}
+
+    if genre_ids:
+        params["with_genres"] = ",".join(str(g) for g in genre_ids)
+    if max_runtime:
+        params["with_runtime.lte"] = max_runtime
+    if min_rating:
+        params["vote_average.gte"] = min_rating
+        params["vote_count.gte"] = 50  # avoid a 10/10 average from 3 obscure votes
+
+    resp = httpx.get(f"{TMDB_BASE}/discover/movie", headers=HEADERS, params=params)
+    resp.raise_for_status()
+    return resp.json()["results"]
