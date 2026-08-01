@@ -2,6 +2,4 @@
 .env
 __pycache__/
 *.pyc
-backend/test_apis.py
-backend/test_step2.py
-backend/test_search_and_check_nodes.py
+test/

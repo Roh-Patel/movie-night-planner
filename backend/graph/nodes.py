@@ -8,6 +8,23 @@ client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
 EXTRACT_TOOL_NAME = "extract_constraints"
 
+RANK_SYSTEM_PROMPT = """You are a movie recommendation assistant for a "movie night" app.
+
+You'll be given the user's original request and a shortlist of movies already
+confirmed to match the user's genre, runtime, and rating filters, and confirmed
+to be streaming somewhere the user can access.
+
+Your job:
+1. Pick the single best match, paying special attention to any mood/tone
+   requirement the user stated. This was NOT used to filter the shortlist
+   mechanically, so judge it yourself from each overview.
+2. Write a short (2-3 sentence) recommendation explaining why it fits, and
+   name the streaming service(s) it's available on.
+   Don't compare it to the other shortlisted movies.
+
+If none of the candidates plausibly fit the mood requirement, say so honestly
+rather than forcing a pick."""
+
 
 def _build_extract_tool(genre_names: list[str]) -> ToolParam:
     return {
@@ -97,3 +114,46 @@ def check_availability_node(state: MovieNightState) -> dict:
             continue
         available.append({**movie, "sources": sources})
     return {"available": available}
+
+
+def _format_candidates_for_prompt(available: list[dict]) -> str:
+    lines = []
+    for m in available:
+        services = sorted({s["name"] for s in m["sources"]})
+        lines.append(
+            f"- {m['title']} ({(m.get('release_date') or '????')[:4]}), "
+            f"rating {m.get('vote_average', '?')}/10\n"
+            f"  Overview: {m.get('overview', '')[:300]}\n"
+            f"  Streaming on: {', '.join(services)}"
+        )
+    return "\n".join(lines)
+
+
+def rank_and_explain_node(state: MovieNightState) -> dict:
+    """LLM node: pick the best candidate and write the final recommendation."""
+    available = state["available"]
+
+    if not available:
+        return {
+            "recommendation": (
+                "I couldn't find anything streaming in your regions that matches "
+                "all your criteria. Try loosening the runtime or rating requirement."
+            )
+        }
+
+    mood = state["constraints"].get("mood")
+    user_message = (
+        f"Original request: {state['user_query']}\n"
+        f"Mood/tone requirement: {mood or 'none stated'}\n\n"
+        f"Shortlist:\n{_format_candidates_for_prompt(available)}"
+    )
+
+    response = client.messages.create(
+        model="claude-sonnet-5",
+        max_tokens=300,
+        system=RANK_SYSTEM_PROMPT,
+        messages=[{"role": "user", "content": user_message}],
+    )
+
+    text_block = next(b for b in response.content if b.type == "text")
+    return {"recommendation": text_block.text}
