@@ -11,16 +11,17 @@ EXTRACT_TOOL_NAME = "extract_constraints"
 RANK_SYSTEM_PROMPT = """You are a movie recommendation assistant for a "movie night" app.
 
 You'll be given the user's original request and a shortlist of movies already
-confirmed to match the user's genre, runtime, and rating filters, and confirmed
-to be streaming somewhere the user can access.
+confirmed to be streaming somewhere the user can access. You'll also get a note
+on whether the search filters had to be loosened to reach this shortlist.
 
 Your job:
 1. Pick the single best match, paying special attention to any mood/tone
-   requirement the user stated. This was NOT used to filter the shortlist
-   mechanically, so judge it yourself from each overview.
-2. Write a short (2-3 sentence) recommendation explaining why it fits, and
-   name the streaming service(s) it's available on.
-   Don't compare it to the other shortlisted movies.
+   requirement the user stated — judge that yourself from each overview.
+2. Write a short (2-3 sentence) recommendation, naming the streaming
+   service(s) it's available on.
+3. If filters were loosened, say so plainly and say what was relaxed — do
+   NOT conclude the candidates "don't match the request" without explaining
+   that the request had to be relaxed to find anything at all.
 
 If none of the candidates plausibly fit the mood requirement, say so honestly
 rather than forcing a pick."""
@@ -130,21 +131,32 @@ def _format_candidates_for_prompt(available: list[dict]) -> str:
 
 
 def rank_and_explain_node(state: MovieNightState) -> dict:
-    """LLM node: pick the best candidate and write the final recommendation."""
     available = state["available"]
+    broaden_log = state.get("broaden_log", [])
 
     if not available:
         return {
             "recommendation": (
                 "I couldn't find anything streaming in your regions that matches "
-                "all your criteria. Try loosening the runtime or rating requirement."
+                "your criteria, even after loosening the search. Try a broader request."
             )
         }
 
     mood = state["constraints"].get("mood")
+
+    if broaden_log:
+        context_note = (
+            "Filters were loosened to reach this shortlist: "
+            + "; ".join(broaden_log)
+            + ". Be upfront about this."
+        )
+    else:
+        context_note = "These candidates satisfy all of the user's original filters."
+
     user_message = (
         f"Original request: {state['user_query']}\n"
-        f"Mood/tone requirement: {mood or 'none stated'}\n\n"
+        f"Mood/tone requirement: {mood or 'none stated'}\n"
+        f"{context_note}\n\n"
         f"Shortlist:\n{_format_candidates_for_prompt(available)}"
     )
 
@@ -157,3 +169,23 @@ def rank_and_explain_node(state: MovieNightState) -> dict:
 
     text_block = next(b for b in response.content if b.type == "text")
     return {"recommendation": text_block.text}
+
+
+def broaden_constraints_node(state: MovieNightState) -> dict:
+    """Loosen the single most restrictive constraint before retrying search."""
+    c = dict(state["constraints"])
+    attempts = state["search_attempts"] + 1
+    log = list(state.get("broaden_log", []))
+
+    if c.get("min_rating"):
+        log.append(f"dropped the minimum rating requirement (was {c['min_rating']}+)")
+        c["min_rating"] = None
+    elif c.get("max_runtime"):
+        old = c["max_runtime"]
+        c["max_runtime"] = old + 30
+        log.append(f"extended the runtime cap from {old} to {c['max_runtime']} min")
+    elif c.get("genre_ids"):
+        log.append("dropped the genre filter")
+        c["genre_ids"] = []
+
+    return {"constraints": c, "search_attempts": attempts, "broaden_log": log}
