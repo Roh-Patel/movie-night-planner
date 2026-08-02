@@ -93,13 +93,23 @@ from backend.tools import tmdb, watchmode
 
 
 def search_tmdb_node(state: MovieNightState) -> dict:
-    """Tool-call node: query TMDB using the constraints already extracted."""
+    """Tool-call node: query TMDB given user's constraints"""
     c = state["constraints"]
     candidates = tmdb.discover_movies(
         genre_ids=c["genre_ids"],
         max_runtime=c["max_runtime"],
         min_rating=c["min_rating"],
     )
+
+    # Re-verify runtime as TMDB has known issue with this constraint on the discover end
+    if c["max_runtime"]:
+        verified = []
+        for movie in candidates:
+            details = tmdb.get_movie_details(movie["id"])
+            if details.get("runtime", 0) <= c["max_runtime"]:
+                verified.append(movie)
+        candidates = verified
+
     return {"candidates": candidates[:10]}
 
 
