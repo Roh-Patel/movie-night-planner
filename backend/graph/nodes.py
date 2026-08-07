@@ -1,7 +1,7 @@
 import anthropic
 from anthropic.types import ToolParam
 from backend.config import ANTHROPIC_API_KEY
-from backend.tools.tmdb import get_genre_map
+from backend.tools import tmdb, watchmode
 from backend.graph.state import MovieNightState
 
 client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
@@ -21,7 +21,8 @@ Your job:
    service(s) it's available on.
 3. If filters were loosened, say so plainly and say what was relaxed — do
    NOT conclude the candidates "don't match the request" without explaining
-   that the request had to be relaxed to find anything at all.
+   that the request had to be relaxed to find anything at all. If filters were
+   not loosened, do not mention that filter's didn't need to be loosened.
 
 If none of the candidates plausibly fit the mood requirement, say so honestly
 rather than forcing a pick."""
@@ -63,7 +64,7 @@ def _build_extract_tool(genre_names: list[str]) -> ToolParam:
 
 def parse_constraints_node(state: MovieNightState) -> dict:
     """LLM node: turn the free-text query into structured search constraints."""
-    genre_map = get_genre_map()
+    genre_map = tmdb.get_genre_map()
     tool = _build_extract_tool(list(genre_map.keys()))
 
     response = client.messages.create(
@@ -86,39 +87,38 @@ def parse_constraints_node(state: MovieNightState) -> dict:
         "mood": extracted["mood"],
     }
 
-    return {"constraints": constraints, "search_attempts": 0}
-
-
-from backend.tools import tmdb, watchmode
+    return {"constraints": constraints, "search_attempts": 0, "broaden_log": [], "tmdb_page_depth": 1, "available": []}
 
 
 def search_tmdb_node(state: MovieNightState) -> dict:
-    """Tool-call node: query TMDB given user's constraints"""
+    """Query TMDB given user's constraints"""
     c = state["constraints"]
-    candidates = tmdb.discover_movies(
+    page = state["tmdb_page_depth"]
+
+    raw_results, total_pages = tmdb.discover_movies_page(
         genre_ids=c["genre_ids"],
         max_runtime=c["max_runtime"],
         min_rating=c["min_rating"],
+        page=page,
     )
 
+    candidates = []
     # Re-verify runtime as TMDB has known issue with this constraint on the discover end
-    if c["max_runtime"]:
-        verified = []
-        for movie in candidates:
+    for movie in raw_results:
+        if c["max_runtime"]:
             details = tmdb.get_movie_details(movie["id"])
-            if details.get("runtime", 0) <= c["max_runtime"]:
-                verified.append(movie)
-        candidates = verified
+            if details.get("runtime", 0) > c["max_runtime"]:
+                continue
+        candidates.append(movie)
 
-    return {"candidates": candidates[:10]}
+    return {"candidates": candidates, "tmdb_total_pages": total_pages}
 
 
 def check_availability_node(state: MovieNightState) -> dict:
-    """Tool-call node: resolve each candidate's Watchmode ID, check streaming
-    sources, keep only subscription access, then filter to services the
-    user actually has."""
+    """Check a page's candidates against Watchmode API, then add any matches
+    to the running total found so far."""
     user_services = {s.lower() for s in state.get("user_services", [])}
-    available = []
+    newly_available = []
     for movie in state["candidates"]:
         watchmode_id = watchmode.tmdb_to_watchmode_id(movie["id"])
         if watchmode_id is None:
@@ -132,8 +132,13 @@ def check_availability_node(state: MovieNightState) -> dict:
 
         if not sources:
             continue
-        available.append({**movie, "sources": sources})
-    return {"available": available}
+        newly_available.append({**movie, "sources": sources})
+    return {"available": state.get("available", []) + newly_available}
+
+
+def deepen_search_node(state: MovieNightState) -> dict:
+    "Move to the next TMDB page to find movies matching the user's constraints"
+    return {"tmdb_page_depth": state["tmdb_page_depth"] + 1}
 
 
 def _format_candidates_for_prompt(available: list[dict]) -> str:
@@ -207,4 +212,4 @@ def broaden_constraints_node(state: MovieNightState) -> dict:
         log.append("dropped the genre filter")
         c["genre_ids"] = []
 
-    return {"constraints": c, "search_attempts": attempts, "broaden_log": log}
+    return {"constraints": c, "search_attempts": attempts, "broaden_log": log, "tmdb_page_depth": 1}

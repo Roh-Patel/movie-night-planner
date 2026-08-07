@@ -40,13 +40,15 @@ def get_genre_map() -> dict[str, int]:
     return _genre_cache
 
 
-def discover_movies(
+def discover_movies_page(
     genre_ids: list[int],
     max_runtime: int | None,
     min_rating: float | None,
-    page: int = 1,
-) -> list[dict]:
-    """Discover movies matching structured filters via TMDB's /discover/movie."""
+    page: int,
+) -> tuple[list[dict], int]:
+    """Fetch one page of TMDB discover results. Returns (results, total_pages) #
+    so the caller knows when TMDB itself has run out of pages."""
+
     params = {"sort_by": "popularity.desc", "page": page}
 
     if genre_ids:
@@ -59,7 +61,8 @@ def discover_movies(
 
     resp = httpx.get(f"{TMDB_BASE}/discover/movie", headers=HEADERS, params=params)
     resp.raise_for_status()
-    return resp.json()["results"]
+    data = resp.json()
+    return data["results"], data.get("total_pages", 1)
 
 
 def get_watch_providers(region: str) -> list[dict]:
