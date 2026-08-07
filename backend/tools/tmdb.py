@@ -2,6 +2,7 @@ import httpx
 from backend.config import TMDB_READ_ACCESS_TOKEN
 
 TMDB_BASE = "https://api.themoviedb.org/3"
+TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w92"
 
 HEADERS = {
     "Authorization": f"Bearer {TMDB_READ_ACCESS_TOKEN}",
@@ -59,3 +60,16 @@ def discover_movies(
     resp = httpx.get(f"{TMDB_BASE}/discover/movie", headers=HEADERS, params=params)
     resp.raise_for_status()
     return resp.json()["results"]
+
+
+def get_watch_providers(region: str) -> list[dict]:
+    """Fetch TMDB's movie watch providers for a region, ordered by prominence."""
+    resp = httpx.get(
+        f"{TMDB_BASE}/watch/providers/movie",
+        headers=HEADERS,
+        params={"watch_region": region},
+    )
+    resp.raise_for_status()
+    results = resp.json()["results"]
+    results.sort(key=lambda p: p.get("display_priorities", {}).get(region, 999))
+    return results

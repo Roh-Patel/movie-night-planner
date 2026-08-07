@@ -1,0 +1,90 @@
+import streamlit as st
+import httpx
+
+API_URL = "http://localhost:8000/recommend"
+TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w342"
+
+
+st.set_page_config(page_title="Movie Night Planner", page_icon="🎬")
+st.title("🎬 Movie Night Planner")
+
+@st.cache_data(ttl=86400)
+def load_providers():
+    resp = httpx.get("http://localhost:8000/providers", timeout=10)
+    resp.raise_for_status()
+    return resp.json()
+
+if "selected_services" not in st.session_state:
+    st.session_state.selected_services = set()
+
+with st.sidebar:
+    st.subheader("Your streaming services")
+    try:
+        providers = load_providers()
+    except httpx.ConnectError:
+        providers = []
+        st.error("Can't reach the backend to load services.")
+
+    cols = st.columns(3)
+    for i, provider in enumerate(providers):
+        name = provider["provider_name"]
+        is_selected = name in st.session_state.selected_services
+        with cols[i % 3]:
+            with st.container(border=is_selected):
+                st.image(f"{TMDB_IMAGE_BASE}{provider['logo_path']}", width='stretch')
+                if st.button("✓" if is_selected else "Select", key=f"svc_{provider['provider_id']}", width='stretch'):
+                    if is_selected:
+                        st.session_state.selected_services.discard(name)
+                    else:
+                        st.session_state.selected_services.add(name)
+                    st.rerun()
+
+    st.caption("Leave empty to see everything available in GB.")
+
+query = st.text_input(
+    "What are you in the mood for?",
+    placeholder="A lighthearted comedy for date night",
+)
+
+if st.button("Find something to watch", disabled=not query.strip()):
+    with st.spinner("Thinking..."):
+        try:
+            response = httpx.post(
+                API_URL,
+                json={"query": query, "services": list(st.session_state.selected_services)},
+                timeout=60,
+            )
+            response.raise_for_status()
+            result = response.json()
+        except httpx.HTTPStatusError as e:
+            st.error(f"Something went wrong: {e.response.json().get('detail', str(e))}")
+            result = None
+        except httpx.ConnectError:
+            st.error("Can't reach the backend — is `uvicorn backend.main:app` running?")
+            result = None
+
+    if result:
+        st.markdown(result["recommendation"])
+
+        if result["broaden_log"]:
+            with st.expander("Search was broadened to find matches"):
+                for entry in result["broaden_log"]:
+                    st.write(f"- {entry}")
+
+        st.divider()
+        st.subheader("Shortlist")
+        for movie in result["candidates"]:
+            col1, col2 = st.columns([1, 3])
+            with col1:
+                if movie.get("poster_path"):
+                    st.image(f"{TMDB_IMAGE_BASE}{movie['poster_path']}")
+            with col2:
+                st.markdown(f"**{movie['title']}** ({movie['year']}) — {movie['rating']}/10")
+                st.write(movie["overview"])
+                st.caption("Available on: " + ", ".join(movie["services"]))
+
+st.divider()
+st.caption(
+    "This product uses the TMDB API but is not endorsed or certified by TMDB.  \n"
+    "Streaming availability data provided by [Watchmode](https://www.watchmode.com)."
+)

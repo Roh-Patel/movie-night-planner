@@ -114,13 +114,22 @@ def search_tmdb_node(state: MovieNightState) -> dict:
 
 
 def check_availability_node(state: MovieNightState) -> dict:
-    """Tool-call node: resolve each candidate's Watchmode id and check regional sources."""
+    """Tool-call node: resolve each candidate's Watchmode ID, check streaming
+    sources, keep only subscription access, then filter to services the
+    user actually has."""
+    user_services = {s.lower() for s in state.get("user_services", [])}
     available = []
     for movie in state["candidates"]:
         watchmode_id = watchmode.tmdb_to_watchmode_id(movie["id"])
         if watchmode_id is None:
             continue
         sources = watchmode.get_streaming_sources(watchmode_id)
+
+        sources = [s for s in sources if s.get("type") == "sub"]
+
+        if user_services:
+            sources = [s for s in sources if s["name"].lower() in user_services]
+
         if not sources:
             continue
         available.append({**movie, "sources": sources})

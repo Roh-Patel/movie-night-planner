@@ -1,5 +1,5 @@
 import httpx
-from backend.config import WATCHMODE_API_KEY, WATCHMODE_REGIONS
+from backend.config import WATCHMODE_API_KEY, WATCHMODE_REGION
 
 WATCHMODE_BASE = "https://api.watchmode.com/v1"
 
@@ -19,7 +19,7 @@ def tmdb_to_watchmode_id(tmdb_id: int) -> int | None:
     return results[0]["id"] if results else None
 
 
-def get_streaming_sources(watchmode_id: int, regions: str = WATCHMODE_REGIONS) -> list[dict]:
+def get_streaming_sources(watchmode_id: int, regions: str = WATCHMODE_REGION) -> list[dict]:
     """Fetch streaming sources for a Watchmode title id across one or more regions.
 
     Each returned source dict includes a 'region' field, so results from
