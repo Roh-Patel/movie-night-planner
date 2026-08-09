@@ -141,7 +141,7 @@ def deepen_search_node(state: MovieNightState) -> dict:
     return {"tmdb_page_depth": state["tmdb_page_depth"] + 1}
 
 
-def _format_candidates_for_prompt(available: list[dict]) -> str:
+def format_candidates_for_prompt(available: list[dict]) -> str:
     lines = []
     for m in available:
         services = sorted({s["name"] for s in m["sources"]})
@@ -181,7 +181,7 @@ def rank_and_explain_node(state: MovieNightState) -> dict:
         f"Original request: {state['user_query']}\n"
         f"Mood/tone requirement: {mood or 'none stated'}\n"
         f"{context_note}\n\n"
-        f"Shortlist:\n{_format_candidates_for_prompt(available)}"
+        f"Shortlist:\n{format_candidates_for_prompt(available)}"
     )
 
     response = client.messages.create(
