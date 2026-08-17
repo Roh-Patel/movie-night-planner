@@ -1,7 +1,10 @@
 import streamlit as st
 import httpx
+import os
 
-API_URL = "http://localhost:8000/recommend"
+BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
+RECOMMEND_URL = f"{BACKEND_URL}/recommend"
+PROVIDERS_URL = f"{BACKEND_URL}/providers"
 TMDB_IMAGE_BASE = "https://image.tmdb.org/t/p/w342"
 
 
@@ -10,7 +13,7 @@ st.title("🎬 Movie Night Planner")
 
 @st.cache_data(ttl=86400)
 def load_providers():
-    resp = httpx.get("http://localhost:8000/providers", timeout=10)
+    resp = httpx.get(PROVIDERS_URL, timeout=10)
     resp.raise_for_status()
     return resp.json()
 
@@ -50,7 +53,7 @@ if st.button("Find something to watch", disabled=not query.strip()):
     with st.spinner("Thinking..."):
         try:
             response = httpx.post(
-                API_URL,
+                RECOMMEND_URL,
                 json={"query": query, "services": list(st.session_state.selected_services)},
                 timeout=60,
             )
