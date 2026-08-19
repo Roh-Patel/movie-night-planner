@@ -67,6 +67,18 @@ if st.button("Find something to watch", disabled=not query.strip()):
             result = None
 
     if result:
+        if result.get("featured_movie"):
+            fm = result["featured_movie"]
+            st.subheader(f"🎬 {fm['title']} ({fm['year']})")
+            col1, col2 = st.columns([1, 2])
+            with col1:
+                if fm.get("poster_path"):
+                    st.image(f"{TMDB_IMAGE_BASE}{fm['poster_path']}", use_container_width=True)
+            with col2:
+                st.write(fm["overview"])
+                st.caption("Available on: " + ", ".join(fm["services"]))
+            st.divider()
+        
         st.markdown(result["recommendation"])
 
         if result["broaden_log"]:
@@ -75,8 +87,10 @@ if st.button("Find something to watch", disabled=not query.strip()):
                     st.write(f"- {entry}")
 
         st.divider()
-        st.subheader("Shortlist")
+        st.subheader("Other options considered")
         for movie in result["candidates"]:
+            if result.get("featured_movie") and movie["title"] == result["featured_movie"]["title"]:
+                continue
             col1, col2 = st.columns([1, 3])
             with col1:
                 if movie.get("poster_path"):

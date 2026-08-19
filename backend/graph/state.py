@@ -11,4 +11,5 @@ class MovieNightState(TypedDict):
     broaden_log: list[str]
     candidates: list[dict]
     available: list[dict]
+    recommended_title: str | None
     recommendation: str

@@ -34,6 +34,7 @@ class MovieResult(BaseModel):
 
 class RecommendResponse(BaseModel):
     recommendation: str
+    featured_movie: MovieResult | None
     constraints: dict
     broaden_log: list[str]
     candidates: list[MovieResult]
@@ -90,8 +91,15 @@ def recommend(payload: RecommendRequest):
         for m in result.get("available", [])
     ]
 
+    recommended_title = (result.get("recommended_title") or "").strip().lower()
+    featured_movie = next(
+        (m for m in candidates if m.title.strip().lower() == recommended_title),
+        None,
+    )
+    
     return RecommendResponse(
         recommendation=result["recommendation"],
+        featured_movie=featured_movie,
         constraints=result["constraints"],
         broaden_log=result.get("broaden_log", []),
         candidates=candidates,

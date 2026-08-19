@@ -7,6 +7,7 @@ from backend.graph.state import MovieNightState
 client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
 EXTRACT_TOOL_NAME = "extract_constraints"
+RANK_TOOL_NAME = "recommend_movie"
 
 RANK_SYSTEM_PROMPT = """You are a movie recommendation assistant for a "movie night" app.
 
@@ -26,6 +27,34 @@ Your job:
 
 If none of the candidates plausibly fit the mood requirement, say so honestly
 rather than forcing a pick."""
+
+RANK_TOOL: ToolParam = {
+    "name": RANK_TOOL_NAME,
+    "description": "Select the best-matching movie from the shortlist and explain the choice.",
+    "input_schema": {
+        "type": "object",
+        "properties": {
+            "recommended_title": {
+                "type": ["string", "null"],
+                "description": (
+                    "The chosen movie's title, copied EXACTLY as it appears in the "
+                    "shortlist. Null if nothing in the shortlist is a reasonable fit."
+                ),
+            },
+            "explanation": {
+                "type": "string",
+                "description": (
+                    "2-3 sentences on why this fits (or why nothing fits, if declining). "
+                    "Mention any filters that were loosened. The title, poster, and "
+                    "overview are already shown to the user separately — don't just "
+                    "restate them, focus on the reasoning."
+                ),
+            },
+        },
+        "required": ["recommended_title", "explanation"],
+    },
+}
+
 
 
 def _build_extract_tool(genre_names: list[str]) -> ToolParam:
@@ -156,10 +185,10 @@ def format_candidates_for_prompt(available: list[dict]) -> str:
 
 def rank_and_explain_node(state: MovieNightState) -> dict:
     available = state["available"]
-    broaden_log = state.get("broaden_log", [])
 
     if not available:
         return {
+            "recommended_title": None,
             "recommendation": (
                 "I couldn't find anything streaming in your regions that matches "
                 "your criteria, even after loosening the search. Try a broader request."
@@ -167,15 +196,13 @@ def rank_and_explain_node(state: MovieNightState) -> dict:
         }
 
     mood = state["constraints"].get("mood")
-
-    if broaden_log:
-        context_note = (
-            "Filters were loosened to reach this shortlist: "
-            + "; ".join(broaden_log)
-            + ". Be upfront about this."
-        )
-    else:
-        context_note = "These candidates satisfy all of the user's original filters."
+    broaden_log = state.get("broaden_log", [])
+    context_note = (
+        "Filters were loosened to reach this shortlist: "
+        + "; ".join(broaden_log)
+        + ". Be upfront about this."
+        if broaden_log else "These candidates satisfy all of the user's original filters."
+    )
 
     user_message = (
         f"Original request: {state['user_query']}\n"
@@ -188,11 +215,16 @@ def rank_and_explain_node(state: MovieNightState) -> dict:
         model="claude-sonnet-5",
         max_tokens=300,
         system=RANK_SYSTEM_PROMPT,
+        tools=[RANK_TOOL],
+        tool_choice={"type": "tool", "name": RANK_TOOL_NAME},
         messages=[{"role": "user", "content": user_message}],
     )
 
-    text_block = next(b for b in response.content if b.type == "text")
-    return {"recommendation": text_block.text}
+    block = next(b for b in response.content if b.type == "tool_use")
+    return {
+        "recommended_title": block.input["recommended_title"],
+        "recommendation": block.input["explanation"],
+    }
 
 
 def broaden_constraints_node(state: MovieNightState) -> dict:
