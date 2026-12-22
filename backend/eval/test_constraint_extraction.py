@@ -9,6 +9,7 @@ def genre_id_to_name():
     return {v: k for k, v in get_genre_map().items()}
 
 
+@pytest.mark.live
 @pytest.mark.parametrize("case", TEST_CASES, ids=[c.query for c in TEST_CASES])
 def test_constraint_extraction(case: ConstraintTestCase, genre_id_to_name):
     result = parse_constraints_node({"user_query": case.query})
@@ -21,6 +22,8 @@ def test_constraint_extraction(case: ConstraintTestCase, genre_id_to_name):
     assert extracted_genres == case.expected_genres, (
         f"genres: expected {case.expected_genres}, got {extracted_genres}"
     )
+    if len(case.expected_genres) > 1:  # AND vs. OR is meaningless for a single genre
+        assert c["match_any_genre"] == case.expects_any_genre
     assert c["max_runtime"] == case.expected_max_runtime, (
         f"max_runtime: expected {case.expected_max_runtime}, got {c['max_runtime']}"
     )

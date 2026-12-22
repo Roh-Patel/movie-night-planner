@@ -1,6 +1,6 @@
-fastapi
-uvicorn[standard]
-httpx
-anthropic
-langgraph
-python-dotenv
+fastapi==0.141.1
+uvicorn[standard]==0.52.1
+httpx==0.28.1
+anthropic==0.120.2
+langgraph==1.2.10
+python-dotenv==1.2.2

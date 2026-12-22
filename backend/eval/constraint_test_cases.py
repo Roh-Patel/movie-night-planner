@@ -8,6 +8,7 @@ class ConstraintTestCase:
     expected_max_runtime: int | None
     expected_min_rating: float | None
     expects_mood: bool                 # True if a non-null mood should be extracted
+    expects_any_genre: bool = False    # True if multiple genres are alternatives (OR, not AND)
 
 
 TEST_CASES = [
@@ -45,6 +46,7 @@ TEST_CASES = [
         expected_max_runtime=None,
         expected_min_rating=None,
         expects_mood=False,
+        expects_any_genre=True,
     ),
     ConstraintTestCase(
         query="High-rated sci-fi, at least an 8",

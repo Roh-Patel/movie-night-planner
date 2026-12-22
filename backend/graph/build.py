@@ -5,6 +5,7 @@ from backend.graph.nodes import (
     search_tmdb_node,
     check_availability_node,
     broaden_constraints_node,
+    can_broaden,
     rank_and_explain_node,
     deepen_search_node
 )
@@ -18,7 +19,7 @@ def route_after_check(state: MovieNightState) -> str:
     if page < 4 and page < total_pages:
         return "deepen"
 
-    if state["search_attempts"] < 2:
+    if state["search_attempts"] < 2 and can_broaden(state["constraints"]):
         return "broaden"
 
     return "rank"

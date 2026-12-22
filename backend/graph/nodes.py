@@ -1,3 +1,5 @@
+from concurrent.futures import ThreadPoolExecutor
+
 import anthropic
 from anthropic.types import ToolParam
 from backend.config import ANTHROPIC_API_KEY
@@ -8,6 +10,26 @@ client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY)
 
 EXTRACT_TOOL_NAME = "extract_constraints"
 RANK_TOOL_NAME = "recommend_movie"
+
+# Watchmode source types that cost the user nothing beyond what they already have
+INCLUDED_SOURCE_TYPES = {"sub", "free"}
+
+MAX_PARALLEL_REQUESTS = 5
+
+
+class LLMResponseError(RuntimeError):
+    """Claude replied without a usable tool call (e.g. a refusal or truncation)."""
+
+
+def _call_tool(tool: ToolParam, **kwargs) -> dict:
+    """Force a single tool call and return its input."""
+    response = client.messages.create(
+        tools=[tool], tool_choice={"type": "tool", "name": tool["name"]}, **kwargs
+    )
+    block = next((b for b in response.content if b.type == "tool_use"), None)
+    if block is None or response.stop_reason in ("max_tokens", "refusal"):
+        raise LLMResponseError(f"No usable tool call (stop_reason={response.stop_reason})")
+    return block.input
 
 RANK_SYSTEM_PROMPT = """You are a movie recommendation assistant for a "movie night" app.
 
@@ -23,7 +45,7 @@ Your job:
 3. If filters were loosened, say so plainly and say what was relaxed — do
    NOT conclude the candidates "don't match the request" without explaining
    that the request had to be relaxed to find anything at all. If filters were
-   not loosened, do not mention that filter's didn't need to be loosened.
+   not loosened, do not mention that filters didn't need to be loosened.
 
 If none of the candidates plausibly fit the mood requirement, say so honestly
 rather than forcing a pick."""
@@ -34,24 +56,25 @@ RANK_TOOL: ToolParam = {
     "input_schema": {
         "type": "object",
         "properties": {
-            "recommended_title": {
-                "type": ["string", "null"],
+            "recommended_number": {
+                "type": ["integer", "null"],
                 "description": (
-                    "The chosen movie's title, copied EXACTLY as it appears in the "
-                    "shortlist. Null if nothing in the shortlist is a reasonable fit."
+                    "The chosen movie's number in the shortlist. Null if nothing in "
+                    "the shortlist is a reasonable fit."
                 ),
             },
             "explanation": {
                 "type": "string",
                 "description": (
                     "2-3 sentences on why this fits (or why nothing fits, if declining). "
+                    "Refer to movies by title, never by number. "
                     "Mention any filters that were loosened. The title, poster, and "
                     "overview are already shown to the user separately — don't just "
                     "restate them, focus on the reasoning."
                 ),
             },
         },
-        "required": ["recommended_title", "explanation"],
+        "required": ["recommended_number", "explanation"],
     },
 }
 
@@ -69,9 +92,20 @@ def _build_extract_tool(genre_names: list[str]) -> ToolParam:
                     "items": {"type": "string", "enum": genre_names},
                     "description": "TMDB genre names matching the request. Empty list if none stated.",
                 },
+                "match_any_genre": {
+                    "type": "boolean",
+                    "description": (
+                        "True only if the genres are alternatives and either would do, "
+                        "e.g. 'a comedy or an action movie'. False if a movie should be "
+                        "all of them at once, e.g. 'an action comedy'."
+                    ),
+                },
                 "max_runtime": {
                     "type": ["integer", "null"],
-                    "description": "Maximum runtime in minutes, or null if not specified.",
+                    "description": (
+                        "Runtime limit in minutes, exactly the number the user stated. "
+                        "Never subtract 1 for 'under'. Null if not specified."
+                    ),
                 },
                 "min_rating": {
                     "type": ["number", "null"],
@@ -86,7 +120,7 @@ def _build_extract_tool(genre_names: list[str]) -> ToolParam:
                     ),
                 },
             },
-            "required": ["genres", "max_runtime", "min_rating", "mood"],
+            "required": ["genres", "match_any_genre", "max_runtime", "min_rating", "mood"],
         },
     }
 
@@ -96,27 +130,24 @@ def parse_constraints_node(state: MovieNightState) -> dict:
     genre_map = tmdb.get_genre_map()
     tool = _build_extract_tool(list(genre_map.keys()))
 
-    response = client.messages.create(
-        model="claude-haiku-4-5-20251001",
+    extracted = _call_tool(
+        tool,
+        model="claude-haiku-5-5",
         max_tokens=500,
-        tools=[tool],
-        tool_choice={"type": "tool", "name": EXTRACT_TOOL_NAME},
         messages=[{"role": "user", "content": state["user_query"]}],
     )
-
-    tool_use_block = next(b for b in response.content if b.type == "tool_use")
-    extracted: dict = tool_use_block.input
 
     genre_ids = [genre_map[name] for name in extracted["genres"] if name in genre_map]
 
     constraints = {
         "genre_ids": genre_ids,
+        "match_any_genre": extracted.get("match_any_genre", False),
         "max_runtime": extracted["max_runtime"],
         "min_rating": extracted["min_rating"],
         "mood": extracted["mood"],
     }
 
-    return {"constraints": constraints, "search_attempts": 0, "broaden_log": [], "tmdb_page_depth": 1, "available": []}
+    return {"constraints": constraints, "search_attempts": 0, "broaden_log": [], "tmdb_page_depth": 1, "available": [], "checked_ids": []}
 
 
 def search_tmdb_node(state: MovieNightState) -> dict:
@@ -129,16 +160,23 @@ def search_tmdb_node(state: MovieNightState) -> dict:
         max_runtime=c["max_runtime"],
         min_rating=c["min_rating"],
         page=page,
+        match_any_genre=c.get("match_any_genre", False),
+        provider_ids=state.get("provider_ids"),
     )
 
-    candidates = []
-    # Re-verify runtime as TMDB has known issue with this constraint on the discover end
-    for movie in raw_results:
-        if c["max_runtime"]:
-            details = tmdb.get_movie_details(movie["id"])
-            if details.get("runtime", 0) > c["max_runtime"]:
-                continue
-        candidates.append(movie)
+    # Broadening restarts from page 1, so earlier movies come round again.
+    already_checked = set(state["checked_ids"])
+    candidates = list({m["id"]: m for m in raw_results if m["id"] not in already_checked}.values())
+
+    # Re-verify runtime as TMDB has known issue with this constraint on the discover end.
+    # TMDB reports an unknown runtime as 0 or null; those can't be verified, so skip them.
+    if c["max_runtime"]:
+        with ThreadPoolExecutor(MAX_PARALLEL_REQUESTS) as pool:
+            details = list(pool.map(lambda m: tmdb.get_movie_details(m["id"]), candidates))
+        candidates = [
+            m for m, d in zip(candidates, details)
+            if 0 < (d.get("runtime") or 0) <= c["max_runtime"]
+        ]
 
     return {"candidates": candidates, "tmdb_total_pages": total_pages}
 
@@ -147,14 +185,13 @@ def check_availability_node(state: MovieNightState) -> dict:
     """Check a page's candidates against Watchmode API, then add any matches
     to the running total found so far."""
     user_services = {s.lower() for s in state.get("user_services", [])}
-    newly_available = []
-    for movie in state["candidates"]:
-        watchmode_id = watchmode.tmdb_to_watchmode_id(movie["id"])
-        if watchmode_id is None:
-            continue
-        sources = watchmode.get_streaming_sources(watchmode_id)
+    candidates = state["candidates"]
+    with ThreadPoolExecutor(MAX_PARALLEL_REQUESTS) as pool:
+        all_sources = list(pool.map(lambda m: watchmode.get_streaming_sources(m["id"]), candidates))
 
-        sources = [s for s in sources if s.get("type") == "sub"]
+    newly_available = []
+    for movie, sources in zip(candidates, all_sources):
+        sources = [s for s in sources if s.get("type") in INCLUDED_SOURCE_TYPES]
 
         if user_services:
             sources = [s for s in sources if s["name"].lower() in user_services]
@@ -162,7 +199,10 @@ def check_availability_node(state: MovieNightState) -> dict:
         if not sources:
             continue
         newly_available.append({**movie, "sources": sources})
-    return {"available": state.get("available", []) + newly_available}
+    return {
+        "available": state["available"] + newly_available,
+        "checked_ids": state["checked_ids"] + [m["id"] for m in candidates],
+    }
 
 
 def deepen_search_node(state: MovieNightState) -> dict:
@@ -172,10 +212,10 @@ def deepen_search_node(state: MovieNightState) -> dict:
 
 def format_candidates_for_prompt(available: list[dict]) -> str:
     lines = []
-    for m in available:
+    for number, m in enumerate(available, start=1):
         services = sorted({s["name"] for s in m["sources"]})
         lines.append(
-            f"- {m['title']} ({(m.get('release_date') or '????')[:4]}), "
+            f"{number}. {m['title']} ({(m.get('release_date') or '????')[:4]}), "
             f"rating {m.get('vote_average', '?')}/10\n"
             f"  Overview: {m.get('overview', '')[:300]}\n"
             f"  Streaming on: {', '.join(services)}"
@@ -188,10 +228,11 @@ def rank_and_explain_node(state: MovieNightState) -> dict:
 
     if not available:
         return {
-            "recommended_title": None,
+            "recommended_movie": None,
             "recommendation": (
-                "I couldn't find anything streaming in your regions that matches "
-                "your criteria, even after loosening the search. Try a broader request."
+                "I couldn't find anything streaming in your region that matches your criteria"
+                + (", even after loosening the search" if state.get("broaden_log") else "")
+                + ". Try a broader request or more streaming services."
             )
         }
 
@@ -211,20 +252,25 @@ def rank_and_explain_node(state: MovieNightState) -> dict:
         f"Shortlist:\n{format_candidates_for_prompt(available)}"
     )
 
-    response = client.messages.create(
+    picked = _call_tool(
+        RANK_TOOL,
         model="claude-sonnet-5",
-        max_tokens=300,
+        max_tokens=500,
         system=RANK_SYSTEM_PROMPT,
-        tools=[RANK_TOOL],
-        tool_choice={"type": "tool", "name": RANK_TOOL_NAME},
         messages=[{"role": "user", "content": user_message}],
     )
 
-    block = next(b for b in response.content if b.type == "tool_use")
+    number = picked["recommended_number"]
+    in_range = number is not None and 1 <= number <= len(available)
     return {
-        "recommended_title": block.input["recommended_title"],
-        "recommendation": block.input["explanation"],
+        "recommended_movie": available[number - 1] if in_range else None,
+        "recommendation": picked["explanation"],
     }
+
+
+def can_broaden(constraints: dict) -> bool:
+    """Whether any constraint is left for broaden_constraints_node to loosen."""
+    return any(constraints.get(k) for k in ("min_rating", "max_runtime", "genre_ids"))
 
 
 def broaden_constraints_node(state: MovieNightState) -> dict:

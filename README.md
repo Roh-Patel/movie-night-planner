@@ -21,7 +21,7 @@ This isn't a wrapper around a single LLM call. It's an exploration of what it ac
 
 - **Natural language → structured search.** "Something scary but not too gory, under 100 minutes" becomes genre, runtime, and rating filters - with tone/mood deliberately *not* forced into a rigid filter, since that's a judgment call better left to an LLM than a database query.
 - **A genuinely agentic retry loop**, not just a linear pipeline. If too few results are streaming, the agent first pages deeper into TMDB's results before ever relaxing what the user actually asked for - and only broadens constraints (dropping rating, then runtime, then genre, in that priority order) once deepening is exhausted. Bounded and guaranteed to terminate: worst case is 4 pages × 3 constraint attempts, never infinite.
-- **Real streaming availability**, not just "this movie exists." Cross-references TMDB candidates against Watchmode's regional catalog, filters to subscription access only (not pay-per-rental), and further filters to the exact services the user says they have.
+- **Real streaming availability**, not just "this movie exists." Cross-references TMDB candidates against Watchmode's regional catalog, filters to subscription and free-to-watch access only (not pay-per-rental), and further filters to the exact services the user says they have.
 - **Click-to-select streaming services** using TMDB's own Watch Provider logos - no scraped or unlicensed brand assets.
 - **Transparent about its own compromises.** If the agent had to loosen the search to find anything, the final recommendation says so explicitly rather than silently ignoring part of the request.
 - **Three-tier evaluation suite** (see below) - because "does this agent actually work" deserves a more rigorous answer than manual testing.
@@ -71,14 +71,14 @@ Copy `.env.example` to `.env` and fill in:
 |---|---|
 | `TMDB_READ_ACCESS_TOKEN` | TMDB API Read Access Token (Bearer auth) |
 | `WATCHMODE_API_KEY` | Watchmode API key |
-| `WATCHMODE_REGIONS` | Region(s) to check streaming availability in, e.g. `GB` |
+| `WATCHMODE_REGION` | Region to check streaming availability in (defaults to `GB`) |
 | `ANTHROPIC_API_KEY` | Claude API key |
 
 ### Run locally
 
 ```bash
-python -m venv venv
-venv\Scripts\activate          # Windows
+python -m venv .venv
+.venv\Scripts\activate         # Windows
 pip install -r backend/requirements.txt -r frontend/requirements.txt
 
 uvicorn backend.main:app --reload --port 8000      # terminal 1
@@ -105,10 +105,14 @@ Manual testing doesn't scale for an agent with an LLM at multiple decision point
 | **3. Recommendation quality** | Is the final recommendation grounded in the real shortlist (no hallucinated titles/services), and does it handle mood/tone honestly (including declining when nothing fits)? | Hand-built shortlist scenarios + LLM-as-judge scoring against an explicit rubric | Live - two LLM calls stacked, run multiple times |
 
 ```bash
-pytest backend/eval/test_constraint_extraction.py -v          # Tier 1
-pytest backend/eval/test_routing_logic.py -v                  # Tier 2 (deterministic)
-pytest backend/eval/ -m live -v                               # Tier 2 (live) + Tier 3
+pip install -r requirements-dev.txt
+
+pytest -v                                                     # Offline: routing + regression tests, no API calls
+pytest backend/eval/test_constraint_extraction.py -m live -v  # Tier 1
+pytest -m live -v                                             # All live tests: Tier 1, Tier 2 (live) + Tier 3
 ```
+
+Live tests call paid APIs, so a plain `pytest` skips them. The offline tests also run on every push via GitHub Actions.
 
 **On honesty about LLM-based evaluation:** tiers involving live model calls are not deterministic unit tests in the traditional sense. A single failing run may reflect ordinary model variance rather than a regression - this project's practice is to re-run several times and look at consistency, not trust one pass or one failure in isolation.
 
@@ -119,8 +123,9 @@ A few choices worth calling out, since they came from real bugs, not upfront pla
 
 - **TMDB's own `with_runtime.lte` filter is unreliable** (a long-standing, community-documented issue - it queries runtime across all translations of a title, not just the primary one, letting mismatched entries through). This project re-verifies runtime against TMDB's per-movie detail endpoint rather than trusting the discover filter alone.
 - **Deepen before broadening.** When too few candidates survive filtering, the agent pages deeper into TMDB's results before relaxing any constraint the user actually specified - a single popularity-sorted page of ~20 results is often not representative of what actually exists.
-- **Subscription vs. rental matters.** Watchmode returns rental/purchase options alongside subscriptions under the same endpoint; unfiltered, "available" silently meant "available if you pay $19.99." Filtered to `type == "sub"` only.
+- **Subscription vs. rental matters.** Watchmode returns rental/purchase options alongside subscriptions under the same endpoint; unfiltered, "available" silently meant "available if you pay $19.99." Filtered to subscription (`sub`) and free (`free`) sources only, so services like BBC iPlayer still count.
 - **Two independent naming schemes had to be reconciled.** TMDB's watch-provider names (used for the UI's logos) don't match Watchmode's source names (used for the actual filter) - e.g. "Amazon Prime Video" vs. "Prime Video." Resolved with an explicit mapping table verified against real API output, not assumed.
+- **Filter by service before checking availability.** Each Watchmode lookup spends a limited quota, so TMDB's own watch-provider filter narrows the search to the user's services first, and Watchmode then verifies each remaining title. The trade-off: a title TMDB doesn't list on a service is never considered.
 - **Secrets never reach the frontend container.** Only the backend has API keys, matching the same least-privilege reasoning that motivated splitting into two containers in the first place.
 
 
@@ -158,7 +163,9 @@ movie-night-agent/
 │   ├── app.py
 │   ├── requirements.txt
 │   └── Dockerfile
+├── .github/workflows/   # CI: offline tests
 ├── docker-compose.yml
+├── requirements-dev.txt # everything, plus pytest
 ├── .env.example
 └── README.md
 ```
@@ -166,7 +173,6 @@ movie-night-agent/
 
 ## Roadmap / known limitations
 
-- No CI pipeline yet - the evaluation suite runs manually rather than automatically on push.
+- CI only runs the offline tests; the live evaluation tiers are run manually.
 - Not deployed live - currently a local/Docker-run project only.
-- Dependency versions are currently unpinned in `requirements.txt`.
 - Region is single-value (`GB`); the underlying Watchmode client supports multiple regions, but the current UI and provider-name mapping assume one.

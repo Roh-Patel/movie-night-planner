@@ -9,6 +9,7 @@ def _state(**overrides):
         "tmdb_page_depth": 1,
         "tmdb_total_pages": 10,
         "search_attempts": 0,
+        "constraints": {"genre_ids": [35]},
     }
     base.update(overrides)
     return base
@@ -38,6 +39,11 @@ def test_routes_to_broaden_when_tmdb_has_no_more_pages():
 
 def test_routes_to_rank_when_fully_exhausted():
     state = _state(available=[], tmdb_page_depth=4, tmdb_total_pages=10, search_attempts=2)
+    assert route_after_check(state) == "rank"
+
+
+def test_routes_to_rank_when_nothing_left_to_broaden():
+    state = _state(tmdb_page_depth=4, constraints={"genre_ids": [], "max_runtime": None, "min_rating": None})
     assert route_after_check(state) == "rank"
 
 

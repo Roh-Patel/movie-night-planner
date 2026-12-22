@@ -4,13 +4,13 @@ TMDB_TO_WATCHMODE_NAME: dict[str, str] = {
     "Apple TV": "AppleTV+",
     "Apple TV Amazon Channel": "AppleTV+ Amazon Channel",
     "Disney Plus": "Disney+",
-    "Crunchyroll": "Crunchyroll",
+    "Crunchyroll": "Crunchyroll Premium",
     "Paramount Plus": "Paramount+",
     "Tubi TV": "Tubi TV",
     "Sky Go": "Sky Go",
     "BBC iPlayer": "BBC iPlayer",
     "MUBI": "MUBI",
-    "Amazon Prime Video Free with Ads": "Amazon Freevee",
+    "Amazon Prime Video Free with Ads": "Prime Video Free with Ads",
     "BFI Player": "BFI Player",
     "ITVX": "ITVX",
     "YouTube": "YouTube",
@@ -35,9 +35,17 @@ TMDB_TO_WATCHMODE_NAME: dict[str, str] = {
     "Discovery+": "Discovery+",
     "MGM Plus Amazon Channel": "MGM+ (Via Amazon Prime)",
     "ITVX Premium": "ITVX Premium",
-    "Apple TV Amazon Channel": "AppleTV+ Amazon Channel",
     "Kocowa": "Kocowa",
     "Lionsgate+ Amazon Channels": "Lionsgate+ (Via Amazon Prime)",
-    "ARROW": "Arrow Video Channel",
-    "HBO Max": "HBO Max"
+    "HBO Max": "HBO Max",
 }
+
+# Watchmode lists ITVX in its source catalogue, but its per-title results call
+# the same service "ITV Player".
+_WATCHMODE_ALIASES: dict[str, list[str]] = {"ITVX": ["ITV Player"]}
+
+
+def to_watchmode_names(tmdb_names: list[str]) -> list[str]:
+    """Every Watchmode source name that counts as one of these TMDB providers."""
+    names = [TMDB_TO_WATCHMODE_NAME[n] for n in tmdb_names if n in TMDB_TO_WATCHMODE_NAME]
+    return names + [alias for n in names for alias in _WATCHMODE_ALIASES.get(n, [])]
